@@ -10,6 +10,8 @@
   GET  /api/aprovacao/detalhe?chave=  -> the whole text of one pending item
   POST /api/aprovacao        -> {"chave", "acao": "a"|"r"|"b", "motivo"}: approve, refuse or backlog (local only)
   GET  /api/health           -> {"ok": true}
+  GET  /api/quadros/resumo, /api/recebiveis[/planilha], /api/editais[/arquivo?id=&nome=]
+                             -> quadros de Recebíveis (Financeiro) e Editais (Buscador/Licitante), só leitura (quadros.py)
 
 POSTs are accepted only from the office computer (or the LAN with chat_lan = true), only as JSON and only
 from the lobby's own page (a page from another site cannot make the browser talk to the agents or decide).
@@ -33,6 +35,10 @@ mimetypes.add_type("model/gltf-binary", ".glb")
 
 
 def make_handler(reader, cfg: Config):
+    from .quadros import QuadrosReader
+
+    quadros = getattr(reader, "quadros", None) or QuadrosReader(Path(cfg.lobby_dir).expanduser())
+
     class Handler(SimpleHTTPRequestHandler):
         def __init__(self, *a, **k):
             super().__init__(*a, directory=str(WEB), **k)
@@ -111,11 +117,44 @@ def make_handler(reader, cfg: Config):
                 chave = (parse_qs(query).get("chave") or [""])[0]
                 res = reader.aprovacao.detalhe(chave)
                 return self._json(res, 200 if res.get("ok") else 404)
+            if path in ("/api/quadros/resumo", "/api/recebiveis", "/api/recebiveis/planilha", "/api/editais", "/api/editais/arquivo"):
+                return self._quadros(path, query)
             if path == "/api/health":
                 return self._json({"ok": True, "version": __version__, "office": cfg.office_name})
             if path == "/":
                 self.path = "/index.html"
             return super().do_GET()
+
+        def _quadros(self, path: str, query: str):
+            from urllib.parse import parse_qs
+            if path == "/api/quadros/resumo":
+                return self._json(quadros.resumo())
+            if path == "/api/recebiveis":
+                return self._json(quadros.recebiveis())
+            if path == "/api/editais":
+                return self._json(quadros.editais())
+            if path == "/api/recebiveis/planilha":
+                achado = quadros.planilha()
+            else:
+                q = parse_qs(query)
+                achado = quadros.arquivo_edital((q.get("id") or [""])[0], (q.get("nome") or [""])[0])
+            if not achado:
+                return self._json({"ok": False, "erro": "arquivo não encontrado"}, 404)
+            caminho, tipo, inline, csp = achado
+            try:
+                corpo = caminho.read_bytes()
+            except OSError:
+                return self._json({"ok": False, "erro": "arquivo não encontrado"}, 404)
+            from urllib.parse import quote
+            self.send_response(200)
+            self.send_header("Content-Type", tipo)
+            self.send_header("Content-Length", str(len(corpo)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Disposition", f"{'inline' if inline else 'attachment'}; filename*=UTF-8''{quote(caminho.name)}")
+            if csp:
+                self.send_header("Content-Security-Policy", csp)
+            self.end_headers()
+            self.wfile.write(corpo)
 
         def _json(self, data, code=200):
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")

@@ -279,6 +279,8 @@ class DemoReader:
         self.cfg = cfg
         self.chat = DemoChat()
         self.aprovacao = DemoAprovacao()
+        from .quadros import QuadrosDemo
+        self.quadros = QuadrosDemo()
         t0 = now_local()
         def ago(minutes):
             return (t0 - timedelta(minutes=minutes)).isoformat(timespec="seconds")
